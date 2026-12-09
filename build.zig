@@ -29,4 +29,27 @@ pub fn build(b: *std.Build) void {
     fixtures.setCwd(b.path("."));
     fixtures.has_side_effects = true;
     b.step("fixtures", "Refresh generator snapshots").dependOn(&fixtures.step);
+
+    const dump = b.addSystemCommand(&.{ "wasm-tools", "component", "wit", "--json" });
+    dump.addDirectoryArg(b.path("wasi"));
+    dump.has_side_effects = true;
+    const bindings = b.addRunArtifact(gen);
+    bindings.addFileArg(dump.captureStdOut(.{}));
+    bindings.addArgs(&.{ "src/bindings", "wasi", "../../runtime/abi.zig" });
+    bindings.setCwd(b.path("."));
+    bindings.has_side_effects = true;
+
+    const merge = b.addSystemCommand(&.{ "wasm-tools", "component", "wit", "-o", "src/bindings/wasi/wasi.wit" });
+    merge.addDirectoryArg(b.path("wasi"));
+    merge.setCwd(b.path("."));
+    merge.has_side_effects = true;
+    merge.step.dependOn(&bindings.step);
+
+    const license = b.addUpdateSourceFiles();
+    license.addCopyFileToSource(b.path("wasi/LICENSE.md"), "src/bindings/wasi/LICENSE.md");
+    license.step.dependOn(&bindings.step);
+    const fmt = b.addFmt(.{ .paths = &.{b.path("src/bindings")} });
+    fmt.step.dependOn(&merge.step);
+    fmt.step.dependOn(&license.step);
+    b.step("gen", "Regenerate WASI Preview 3 bindings").dependOn(&fmt.step);
 }
