@@ -1,0 +1,7 @@
+.{
+    .name = .zig_wasi_p3,
+    .version = "0.1.0",
+    .fingerprint = 0xbc8f88768299b0c,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{ "build.zig", "build.zig.zon", "src", "adapter", "tools", "wasi", "examples", "LICENSE-APACHE", "LICENSE-MIT", "README.md" },
+}
