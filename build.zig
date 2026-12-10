@@ -10,6 +10,10 @@ fn generator(b: *std.Build, package: *std.Build) *std.Build.Step.Compile {
     });
 }
 
+pub fn target(b: *std.Build) std.Build.ResolvedTarget {
+    return b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
+}
+
 pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run native tests");
     for ([_][]const u8{ "src/root.zig", "tools/gen.zig" }) |path| {
@@ -21,6 +25,16 @@ pub fn build(b: *std.Build) void {
         });
         test_step.dependOn(&b.addRunArtifact(tests).step);
     }
+
+    const check = b.addObject(.{
+        .name = "check",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/check.zig"),
+            .target = target(b),
+            .optimize = .ReleaseSmall,
+        }),
+    });
+    b.step("check", "Compile every WASI binding").dependOn(&check.step);
 
     const gen = generator(b, b);
     const fixtures = b.addRunArtifact(gen);
