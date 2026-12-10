@@ -12,7 +12,7 @@ fn generator(b: *std.Build, package: *std.Build) *std.Build.Step.Compile {
 
 pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run native tests");
-    for ([_][]const u8{"tools/gen.zig"}) |path| {
+    for ([_][]const u8{ "src/root.zig", "tools/gen.zig" }) |path| {
         const tests = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(path),
