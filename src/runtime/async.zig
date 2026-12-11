@@ -11,8 +11,8 @@ extern "$root" fn @"[waitable-join]"(handle: u32, set: u32) void;
 extern "$root" fn @"[waitable-set-wait]"(set: u32, payload: *[2]u32) u32;
 extern "$root" fn @"[waitable-set-poll]"(set: u32, payload: *[2]u32) u32;
 
-// A blocking wait must not consume events queued for tasks.then. Lend out
-// one empty set per export frame and return it only after detaching all handles.
+// A blocking wait on the continuation set could steal another call's event.
+// Reuse a separate set for blocking waits in this frame.
 fn borrowSet() u32 {
     if (abi.currentCalls()) |frame| {
         const idle = frame.idle_set;
@@ -33,8 +33,8 @@ fn returnSet(set: u32) void {
     @"[waitable-set-drop]"(set);
 }
 
-// A timeout races the transfer in the same waitable set. Always detach both
-// handles before cancelling the loser, which may already have completed.
+// Wait for the transfer and its timeout on the same set. Either can
+// complete while the other is being cancelled.
 pub fn waitEvent(handle: u32, operation: ?*Operation, timeout_ns: ?u64) ?u32 {
     const clock = @import("../bindings/wasi.zig").monotonic_clock;
     const set = borrowSet();
@@ -86,7 +86,6 @@ const Status = enum(u4) {
 
 pub const Calls = struct {
     head: ?*Operation = null,
-    task: bool = false,
     host_cancelled: bool = false,
     first: ?*Continuation = null,
     recycled: ?*Continuation = null,
@@ -94,16 +93,6 @@ pub const Calls = struct {
     set: u32 = 0,
     idle_set: u32 = 0,
     waiting: usize = 0,
-    slot: u32 = 0,
-    arm: ?*const fn (u32) void = null,
-    armed: bool = false,
-    finishTask: ?*const fn (u32) void = null,
-    cancelled: ?*const fn (u32) bool = null,
-
-    fn stopped(self: *const Calls) bool {
-        if (self.host_cancelled) return true;
-        return if (self.cancelled) |check| check(self.slot) else false;
-    }
 
     fn enqueue(self: *Calls, node: *Continuation) void {
         if (self.last) |last| last.next = node else self.first = node;
@@ -157,6 +146,14 @@ pub const Calls = struct {
     }
 
     pub fn cancelAll(self: *Calls) void {
+        if (is_wasm and self.set != 0) {
+            var current = self.head;
+            while (current) |op| : (current = op.next) {
+                if (op.continuation != null and !op.status.terminal()) @"[waitable-join]"(op.handle, 0);
+            }
+            @"[waitable-set-drop]"(self.set);
+            self.set = 0;
+        }
         if (is_wasm and self.idle_set != 0) {
             @"[waitable-set-drop]"(self.idle_set);
             self.idle_set = 0;
@@ -227,7 +224,7 @@ pub const Operation = struct {
         if (self.consumed) return;
         if (!self.status.terminal()) self.interrupt();
         self.finish() catch return;
-        // A result can win the race with cancellation. Lift it to track owned resources.
+        // The host may have returned a resource before it saw the cancellation.
         if (self.discard_payload) |discard| discard(abi.load(u32, self.out), self.payload.?) else self.discard(self.out);
     }
 };
@@ -265,7 +262,7 @@ pub fn deliver(comptime handler: anytype, result: anytype, data: anytype) void {
     ready.continueWith(State.run, State{ .value = result, .context = data });
 }
 
-/// A single-use host call scoped to the current callback.
+/// Copies share a single result. Consuming it through one copy invalidates the others.
 pub fn Pending(comptime T: type) type {
     return struct {
         op: *Operation,
@@ -284,9 +281,10 @@ pub fn Pending(comptime T: type) type {
             return .{ .op = op };
         }
 
+        /// Reserves the result for `handler`. Calling `wait` afterwards returns `error.Consumed`.
+        /// Keep any pointers in `data` valid until `drain` returns.
         pub fn continueWith(self: Self, comptime handler: anytype, data: anytype) void {
             const calls = abi.calls();
-            if (!calls.task) @panic("tasks.then requires a scheduled task");
             if (self.consumed() or self.op.continuation != null) @panic("host call already consumed");
             const Entry = struct {
                 node: Continuation,
@@ -324,12 +322,12 @@ pub fn Pending(comptime T: type) type {
             if (T != void) _ = abi.load(T, out);
         }
 
-        /// Checks for completion without waiting or consuming the result.
+        /// Returns true if the call has completed or its result was already consumed.
         pub fn ready(self: Self) bool {
             return self.consumed() or (self.op.continuation == null and self.op.ready(false));
         }
 
-        /// Waits for and consumes the result, preserving any WIT result type.
+        /// Consumes the result. A second wait returns `error.Consumed`.
         pub fn wait(self: Self) error{ Cancelled, Consumed }!T {
             if (self.consumed() or self.op.continuation != null) return error.Consumed;
             if (!self.op.ready(true)) {
@@ -340,7 +338,8 @@ pub fn Pending(comptime T: type) type {
             if (T != void) return abi.load(T, self.op.out);
         }
 
-        /// Preserve a result that wins the race with cancellation.
+        /// Requests cancellation after `timeout_ns` nanoseconds. A null timeout waits indefinitely.
+        /// If the host finishes before cancellation takes effect, returns its result.
         pub fn waitTimeout(self: Self, timeout_ns: ?u64) error{ Cancelled, Consumed }!T {
             if (self.consumed() or self.op.continuation != null) return error.Consumed;
             if (!self.op.status.terminal() and waitEvent(self.op.handle, self.op, timeout_ns) == null)
@@ -355,14 +354,7 @@ pub fn Pending(comptime T: type) type {
     };
 }
 
-extern "$root" fn @"[context-get-0]"() u32;
-extern "$root" fn @"[context-set-0]"(value: u32) void;
-extern "[export]$root" fn @"[task-return]handle-task"() void;
-extern "[export]$root" fn @"[task-cancel]"() void;
-
 const event_cancel = 6;
-const callback_wait = 2;
-const callback_exit = 0;
 
 const Continuation = struct {
     kind: *const u8,
@@ -371,76 +363,24 @@ const Continuation = struct {
     next: ?*Continuation = null,
 };
 
-/// Installs the callback-style canonical ABI for scheduled tasks.
-/// Each suspended invocation has its own context slot.
-pub fn registerTask(comptime Server: type, comptime handler: fn (u32, Server) void) void {
-    const glue = struct {
-        fn enter(id: u32, server: i32) callconv(.c) u32 {
-            const scope = abi.heap.create(abi.Scope) catch @panic("OOM");
-            scope.* = .{};
-            const previous = abi.activate(scope);
-            defer _ = abi.activate(previous);
-            abi.beginCall();
-            abi.calls().task = true;
-            const srv = abi.liftArgs(struct { Server }, .{server})[0];
-            handler(id, srv);
-            return drive(scope, srv);
+/// Runs continuations until the queue is empty and no more are pending.
+/// The calling WIT export must be asynchronous if this can suspend.
+pub fn drain() error{Cancelled}!void {
+    while (!abi.calls().host_cancelled) {
+        if (abi.calls().pop()) |node| {
+            node.run(node);
+            continue;
         }
-
-        fn wake(event: u32, handle: u32, status: u32) callconv(.c) u32 {
-            const scope: *abi.Scope = @ptrFromInt(@"[context-get-0]"());
-            const previous = abi.activate(scope);
-            defer _ = abi.activate(previous);
-            abi.resumeTask();
-            if (event >= event_subtask and event < event_cancel) abi.calls().notify(event, handle, status);
-            if (event == event_cancel) abi.calls().host_cancelled = true;
-            return drive(scope, null);
+        if (abi.calls().waiting == 0) return;
+        var payload: [2]u32 = undefined;
+        const event = @"[waitable-set-wait]"(abi.calls().set, &payload);
+        if (event == event_cancel) {
+            abi.calls().host_cancelled = true;
+        } else {
+            abi.calls().notify(event, payload[0], payload[1]);
         }
-
-        fn drive(scope: *abi.Scope, initial: ?Server) u32 {
-            // A continuation can register more work or re-enter the plugin.
-            while (!abi.calls().stopped()) {
-                const next = abi.calls().pop() orelse break;
-                next.run(next);
-            }
-            const calls = abi.calls();
-            if (!calls.stopped() and calls.waiting > @as(usize, @intFromBool(calls.armed))) {
-                if (!calls.armed) {
-                    if (calls.arm) |arm| {
-                        arm(calls.slot);
-                        abi.calls().armed = true;
-                    }
-                }
-                // The host admits one root call at a time. Release it before
-                // waiting so another export can cancel this invocation.
-                if (initial) |srv| {
-                    srv.deinit();
-                    @"[task-return]handle-task"();
-                }
-                abi.suspendTask();
-                @"[context-set-0]"(@intFromPtr(scope));
-                return (abi.calls().set << status_bits) | callback_wait;
-            }
-            if (calls.set != 0) {
-                var current = calls.head;
-                while (current) |op| : (current = op.next) {
-                    if (op.continuation != null and !op.status.terminal()) @"[waitable-join]"(op.handle, 0);
-                }
-                @"[waitable-set-drop]"(calls.set);
-            }
-            const cancelled = calls.host_cancelled;
-            if (calls.finishTask) |finish| finish(calls.slot);
-            abi.endCall();
-            scope.deinit();
-            abi.heap.destroy(scope);
-            if (initial != null) {
-                if (cancelled) @"[task-cancel]"() else @"[task-return]handle-task"();
-            }
-            return callback_exit;
-        }
-    };
-    @export(&glue.enter, .{ .name = "[async-lift]handle-task" });
-    @export(&glue.wake, .{ .name = "[callback][async-lift]handle-task" });
+    }
+    return error.Cancelled;
 }
 
 test "subtask status and consumption are shared by pending copies" {
@@ -495,7 +435,6 @@ test "a slow subtask does not delay another continuation" {
     abi.beginCall();
     defer abi.endCall();
     const calls = abi.calls();
-    calls.task = true;
     var output: u8 = 0;
     var one = [_]u8{1};
     var two = [_]u8{2};
@@ -548,7 +487,6 @@ test "a stream continuation can finish while a future is pending" {
     abi.beginCall();
     defer abi.endCall();
     const calls = abi.calls();
-    calls.task = true;
     var out: u32 = 0;
     const blocked = std.math.maxInt(u32);
     transfer(.future_read, 1, blocked, Handler.stop).continueWith(Handler.record, &out);
@@ -574,7 +512,6 @@ test "a fragmented transfer reuses storage without reviving a consumed copy" {
     abi.beginCall();
     defer abi.endCall();
     const calls = abi.calls();
-    calls.task = true;
     var bytes: usize = 0;
     const first = transfer(.stream_read, 9, 16, Test.stop);
     first.continueWith(Test.consume, &bytes);
@@ -604,7 +541,6 @@ test "validation errors wait for the task to drain its queue" {
     };
     abi.beginCall();
     defer abi.endCall();
-    abi.calls().task = true;
     var called = false;
     deliver(Test.failed, @as(error{InvalidPath}!void, error.InvalidPath), &called);
     try std.testing.expect(!called);
@@ -628,7 +564,6 @@ test "recycled continuations preserve over-aligned context" {
     };
     abi.beginCall();
     defer abi.endCall();
-    abi.calls().task = true;
     var output: u128 = 0;
     for (0..2) |i| {
         const value = (@as(u128, 1) << 100) + i;

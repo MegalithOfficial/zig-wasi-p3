@@ -10,8 +10,8 @@ fn intrinsic(comptime F: type, comptime module: []const u8, comptime name: []con
     return @extern(*const F, .{ .library_name = module, .name = name });
 }
 
-// Dropped(n) carries both a final chunk and EOF. A second host operation
-// on that endpoint traps, including when the handle survived a callback.
+// Dropped(n) can deliver the last n bytes and signal EOF in one read.
+// Reading that endpoint again traps.
 var closed: std.AutoHashMapUnmanaged(u32, void) = .empty;
 const dropped = 1;
 
@@ -70,6 +70,7 @@ pub fn TypedFuture(comptime T: type, comptime module: []const u8, comptime index
             "[future-cancel-read-" ++ suffix,
         );
 
+        /// Consumes the future and passes its result to `handler` during `drain`.
         pub fn continueWith(self: Self, comptime handler: anytype, data: anytype) void {
             const State = struct {
                 future: Self,
@@ -130,6 +131,7 @@ pub fn TypedFuture(comptime T: type, comptime module: []const u8, comptime index
             return ends(Self, Writer, create());
         }
 
+        /// Consumes the future, including on error.
         pub fn wait(self: Self) Error!T {
             defer abi.drop(Self, self);
             var buf: [abi.sizeOf(T)]u8 align(abi.alignOf(T)) = undefined;
@@ -161,7 +163,7 @@ pub fn Stream(comptime T: type, comptime module: []const u8, comptime index: usi
             "[stream-cancel-read-" ++ suffix,
         );
 
-        /// Keep the buffer alive until the continuation runs.
+        /// The host may write to `bytes` until the transfer completes or is cancelled.
         pub fn readAsync(self: Self, bytes: []u8) Transfer {
             if (T != u8) @compileError("expected byte stream");
             const h = @backingInt(self);
@@ -203,6 +205,7 @@ pub fn Stream(comptime T: type, comptime module: []const u8, comptime index: usi
                 "[stream-cancel-write-" ++ suffix,
             );
 
+            /// Keep `bytes` alive and unchanged until the transfer completes or is cancelled.
             pub fn writeAsync(self: Writer, bytes: []const u8) Transfer {
                 if (T != u8) @compileError("expected byte stream");
                 const h = @backingInt(self);
@@ -256,7 +259,8 @@ pub const Transfer = struct {
     }
 };
 
-/// Accumulates a bounded byte stream, yielding to the task scheduler between chunks.
+/// Consumes `reader` and passes the bytes to `handler` in the current call arena.
+/// Reports `error.TooLarge` if the stream exceeds `limit` bytes.
 pub fn readAll(reader: anytype, limit: usize, comptime handler: anytype, data: anytype) void {
     const State = struct {
         reader: @TypeOf(reader),
@@ -323,7 +327,6 @@ test "readAll delivers a final chunk without trying to read a dropped endpoint" 
     };
     abi.beginCall();
     defer abi.endCall();
-    abi.calls().task = true;
     var bytes: []const u8 = "";
     readAll(@as(Reader, @fromBackingInt(25)), 1, Reader.received, &bytes);
     const node = abi.calls().pop().?;
