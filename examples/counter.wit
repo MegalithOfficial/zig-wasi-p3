@@ -1,0 +1,5 @@
+package example:counter;
+
+world counter {
+    export increment: async func(value: u32) -> u32;
+}
