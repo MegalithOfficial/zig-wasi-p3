@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: '0.17.1'
+      - uses: bytecodealliance/actions/wasm-tools/setup@v1
+        with:
+          version: '1.259.0'
+
+      - name: Check formatting
+        run: zig fmt --check build.zig build.zig.zon src tools examples
+
+      - name: Run tests and validate both components
+        run: zig build test --summary all
+
+      - name: Compile every WASI binding
+        run: zig build check
+
+      - name: Check generated files
+        run: |
+          wasm-tools component wit tools/testdata/wit --json > tools/testdata/demo.json
+          zig build fixtures
+          zig build gen
+          git diff --exit-code -- src/bindings tools/testdata
+          git ls-files --others --exclude-standard -- src/bindings tools/testdata > "$RUNNER_TEMP/untracked"
+          cat "$RUNNER_TEMP/untracked"
+          test ! -s "$RUNNER_TEMP/untracked"
+
+      - name: Build the counter example
+        run: |
+          zig build
+          wasm-tools component wit zig-out/counter.wasm
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: counter
+          path: zig-out/counter.wasm
+          if-no-files-found: error
+
+  spelling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - uses: crate-ci/typos@v1.50.1
