@@ -1,0 +1,12 @@
+package example:counter;
+
+interface host {
+    double: func(n: u32) -> u32;
+}
+
+world counter {
+    import host;
+    import add-one: func(value: u32) -> u32;
+    import delay: async func(ticks: u64);
+    export increment: async func(value: u32) -> u32;
+}

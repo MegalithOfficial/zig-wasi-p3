@@ -18,7 +18,9 @@ pub const Component = struct {
 /// Builds and installs `<name>.wasm` in the install prefix.
 /// The root module can import `wit` for application bindings and `p3` for WASI.
 pub fn addComponent(b: *std.Build, dep: *std.Build.Dependency, options: ComponentOptions) Component {
-    return componentFrom(b, dep.builder, options);
+    const component = componentFrom(b, dep.builder, options);
+    b.getInstallStep().dependOn(&component.install.step);
+    return component;
 }
 
 fn componentFrom(b: *std.Build, package: *std.Build, options: ComponentOptions) Component {
@@ -64,7 +66,6 @@ fn componentFrom(b: *std.Build, package: *std.Build, options: ComponentOptions) 
     const name = b.fmt("{s}.wasm", .{options.name});
     const output = new.addOutputFileArg(name);
     const install = b.addInstallFile(output, name);
-    b.getInstallStep().dependOn(&install.step);
     return .{ .module = root, .output = output, .install = install };
 }
 
@@ -91,12 +92,26 @@ pub fn target(b: *std.Build) std.Build.ResolvedTarget {
 }
 
 pub fn build(b: *std.Build) void {
-    _ = componentFrom(b, b, .{
+    const counter = componentFrom(b, b, .{
         .name = "counter",
         .root_source_file = b.path("examples/counter.zig"),
         .wit = b.path("examples/counter.wit"),
     });
-    const test_step = b.step("test", "Run native tests");
+    b.getInstallStep().dependOn(&counter.install.step);
+
+    const imports = componentFrom(b, b, .{
+        .name = "imports",
+        .root_source_file = b.path("tools/testdata/imports.zig"),
+        .wit = b.path("tools/testdata/imports.wit"),
+        .optimize = .ReleaseSafe,
+    });
+    const test_step = b.step("test", "Run native tests and validate the components");
+    for ([_]Component{ counter, imports }) |component| {
+        const validate = b.addSystemCommand(&.{ "wasm-tools", "validate" });
+        validate.addFileArg(component.output);
+        test_step.dependOn(&validate.step);
+    }
+
     for ([_][]const u8{ "src/root.zig", "tools/gen.zig" }) |path| {
         const tests = b.addTest(.{
             .root_module = b.createModule(.{
