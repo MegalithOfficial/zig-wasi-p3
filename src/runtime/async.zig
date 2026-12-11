@@ -121,7 +121,8 @@ pub const Calls = struct {
         self.waiting += 1;
     }
 
-    fn notify(self: *Calls, event: u32, handle: u32, status: u32) void {
+    /// Dispatches a waitable event received by a callback-style async export.
+    pub fn notify(self: *Calls, event: u32, handle: u32, status: u32) void {
         var current = self.head;
         while (current) |op| : (current = op.next) {
             if (op.handle != handle or op.event != event) continue;
