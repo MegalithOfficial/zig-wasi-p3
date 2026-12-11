@@ -1,0 +1,15 @@
+name: Feature request
+description: Suggest a change to the Zig API, adapter, or build tools.
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What are you trying to do?
+      description: A small Zig or WIT example helps explain where you got stuck.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How would you like it to work?
+      description: If you have a workaround, what makes it awkward?

@@ -1,0 +1,36 @@
+name: Bug report
+description: Report a build failure, a trap, or an incorrect result.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: What did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: How can we reproduce it?
+      description: Include the command you ran. For binding issues, paste the smallest WIT world and Zig snippet that trigger the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Environment
+      description: Include the host and its version if the component built successfully.
+      value: |
+        zig-wasi-p3 commit or tag:
+        zig version:
+        wasm-tools --version:
+        OS and architecture:
+        Host:
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Compiler output or trap
+      description: Remove secrets and private paths before posting.
+      render: text

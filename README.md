@@ -42,8 +42,10 @@ Copy slices you need after the call returns. To retain a resource across calls, 
 
 ## Development
 
+See [Contributing](CONTRIBUTING.md) for generator changes and runtime tests.
+
 ```sh
-zig build test   # Run the tests and validate counter.wasm
+zig build test   # Run the tests and validate both components
 zig build check  # Compile every WASI binding
 zig build gen    # Regenerate the bindings from wasi/
 ```
