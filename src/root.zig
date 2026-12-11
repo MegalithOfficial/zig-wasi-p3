@@ -3,8 +3,10 @@ pub const abi = @import("runtime/abi.zig");
 pub const wasi = @import("bindings/wasi.zig");
 pub const io = @import("runtime/io.zig").current;
 pub const sockets = @import("runtime/io.zig");
+pub const preview1 = @import("runtime/preview1.zig");
 
 test {
+    _ = preview1;
     _ = sockets;
     _ = abi;
     _ = @import("runtime/async.zig");
